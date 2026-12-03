@@ -4,7 +4,10 @@
 #   H0=67.36 ombh2=0.02237 omch2=0.12 tau=0.0544
 #   As=2.1e-09 ns=0.9649 mnu=0.06 omk=0
 # Tensors: r=1 at pivot k=0.05/Mpc, nt=0, unlensed (CAMB 'tensor').
-# CAMB 1.6.5, lens_potential_accuracy=4.
+# CAMB 1.6.5: set_for_lmax(lmax=2550, lens_potential_accuracy=4),
+#   WantTensors=True, max_l_tensor=2500, max_eta_k_tensor=4900; all other settings CAMB defaults.
+# To reproduce: run CAMB with the settings above (both files come from one run) and write
+#   get_cmb_power_spectra(CMB_unit='muK')['lensed_scalar'] (+ ['tensor'] for r=1), ell=1..1950.
 # columns: ell  D_TT  D_EE  D_BB  D_TE
        1     0.00000000E+00     0.00000000E+00     0.00000000E+00     0.00000000E+00
        2     1.51554239E+03     3.92821476E-02     1.49367891E-02     3.25877510E+00
