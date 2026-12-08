@@ -9,6 +9,8 @@ sys.path.append(
     os.path.abspath(os.path.join(os.path.dirname(__file__), '.'))
 )
 
+import cosmo_utils as cos  # noqa
+import cls_utils as cls  # noqa
 import mpi_utils as mpi  # noqa
 from fg_model import FGModel  # noqa
 from param_manager import ParameterManager  # noqa
@@ -64,8 +66,23 @@ class BBCompSep(object):
         if self.config['fg_model'].get('use_moments'):
             self.precompute_w3j()
         self.load_cmb()
+
+        # In the per-bandpower model, want r and CL PL indices fixed to zero.
+        if self.per_bandpower_model:
+            r_fixed = ['r_tensor', 'fixed', [0.0]]
+            alpha_fixed = ['alpha', 'fixed', [0.]]
+            gamma_beta_fixed = ['gamma_beta', 'fixed', [0.]]
+            self.config['cmb_model']['params']['r_tensor'] = r_fixed
+            self.config['fg_model']['component_1']['cl_parameters']['EE']['alpha_d_ee'] = alpha_fixed  # noqa: E501
+            self.config['fg_model']['component_1']['cl_parameters']['BB']['alpha_d_bb'] = alpha_fixed  # noqa: E501
+            self.config['fg_model']['component_1']['moments']['gamma_d_beta'] = gamma_beta_fixed  # noqa: E501
+            self.config['fg_model']['component_2']['cl_parameters']['EE']['alpha_s_ee'] = alpha_fixed  # noqa: E501
+            self.config['fg_model']['component_2']['cl_parameters']['BB']['alpha_s_bb'] = alpha_fixed  # noqa: E501
+            self.config['fg_model']['component_2']['moments']['gamma_s_beta'] = gamma_beta_fixed  # noqa: E501
+
         self.fg_model = FGModel(self.config)
         self.params = ParameterManager(self.config)
+
         if self.use_handl:
             self.prepare_h_and_l()
         return
@@ -916,6 +933,51 @@ class BBCompSep(object):
                 s.save_fits(f"{self.output_dir}/cells_model{label}.fits",
                             overwrite=True)
 
+    def get_gaussian_r_AL(self, AL_b, cov_AL_b, marg_over_AL=True):
+        """
+        Computes exact (r, Alens) best-fit and covariance from CMB bandpowers
+        and covariance, assuming Gaussianity, and ignoring priors.
+        Optionally, fix Alens to AL_fid and solve the 1D problem.
+
+        Arguments
+        ---------
+        AL_b: numpy.ndarray
+            measured CMB BB bandpower values, in units of the
+            fiducial-model CMB lensing BB bandpowers.
+            Shape (nfield, nbin). nfield has to be at least 4
+            (if only polarization field are present), and
+            otherwise shoud contain EE, EB, BE, BB in the last 4 positions.
+        cov_AL_b: numpy.ndarray
+            measured CMB error bars, n units of the
+            fiducial-model CMB lensing BB bandpowers.
+            Shape (nfield, nbin, nfield, nbin)
+        marg_over_AL: bool
+            If True, marginalize over AL, otherwise keep it fixed at AL_fid.
+
+        Returns
+        -------
+        best_fit: float or array-like
+            Maximum-likelihood estimate on r (and AL, if marg_over_AL is True).
+        cov: float or array-like
+            Gaussian covariance on r and AL (shape (2, 2)), or variance on r,
+            if marg_over_AL is False.
+        """
+        AL_fid = self.params.p0[list(self.params.p_free_names).index("A_lens")]
+        bpwf = cls.get_bandpower_window(self.s)
+        lmin = self.config['l_min']
+        lmax = self.config['l_max']
+        AL1_r0_template_fn = self.config['cmb_model']['cmb_templates'][0]
+        AL1_r1_template_fn = self.config['cmb_model']['cmb_templates'][1]
+        best_fit, cov = cos.get_gaussian_r_AL(
+            self.ell_b, AL_b, bpwf, cov_AL_b, AL_fid=AL_fid,
+            marg_over_AL=marg_over_AL, return_temp=False,
+            lmin_analysis=lmin, lmax_analysis=lmax,
+            AL1_r0_template_fn=AL1_r0_template_fn,
+            AL1_r1_template_fn=AL1_r1_template_fn,
+            bandpowers_unitless=True
+        )
+        return best_fit, cov
+
     def run(self):
         """
         Run the BB component separation stage.
@@ -966,7 +1028,9 @@ class BBCompSep(object):
                 with open(f'{self.output_dir}/chi2_bpw{int(i_bpw):02}.txt', 'w') as f:  # noqa: E501
                     for key, value in kwargs.items():
                         f.write('%s: %s\n' % (key, value))
-            print("Saved best-fit parameters")
+            comm.barrier()
+            if rank == 0:
+                print("Saved best-fit parameters")
         else:
             sampler = self.minimizer()
             chi2 = -2*self.lnprob(sampler)
@@ -984,18 +1048,21 @@ class BBCompSep(object):
                     f.write('%s: %s\n' % (key, value))
             print("Saved best-fit parameters")
 
-        # Get best-fit power spectra
+        # Get best-fit power spectra        
         at_min = self.config.get('predict_at_minimum', True)
         save_npz = not self.config.get('predict_to_sacc', False)
         sampler = self.predicted_spectra(at_min=at_min, save_npz=save_npz)
-        print("Saved predicted spectra")
+        comm.barrier()
+        if rank == 0:
+            print("Saved predicted spectra")
 
         if self.config.get('sampler') == 'emcee':
             if self.per_bandpower_model:
+                chain_fn = self.output_dir + "/emcee_bpw{i_bpw:02}.npz"
                 for i_bpw in local_mpi_list:
                     sampler, timing = self.emcee_sampler(i_bpw)
                     np.savez(
-                        f'{self.output_dir}/emcee_bpw{i_bpw:02}.npz',
+                        chain_fn.format(i_bpw=i_bpw),
                         chain=sampler.chain,
                         names=self.params.p_free_names,
                         time=timing)
@@ -1003,6 +1070,37 @@ class BBCompSep(object):
                         "Finished sampling "
                         f"(bandpower {i_bpw+1}/{self.n_bpws}) "
                         f"in {timing:.3f} seconds.")
+                comm.barrier()
+                if rank == 0:
+                    # Retrieve CMB amplitudes and errors, and find the Fisher
+                    # estimate on r_tensor and A_lens
+                    chains = []
+                    burnins = []
+                    for i_bpw in range(self.n_bpws):
+                        chains += [np.load(chain_fn.format(i_bpw=i_bpw))]
+                        burnins += [cos.get_emcee_burnin(chains[-1]["chain"])]
+                    burnin = np.max(np.array(burnins), axis=0)
+
+                    ipar = list(chains[0]["names"]).index("A_lens")
+                    samps = np.array([chains[i_bpw]["chain"][:, burnin:, ipar].flatten()  # noqa: E501
+                                      for i_bpw in range(self.n_bpws)])
+                    cl_cmb_dat = np.mean(samps, axis=-1)
+                    cl_cmb_cov = np.cov(samps)
+                    best_fit, cov = self.get_gaussian_r_AL(cl_cmb_dat,
+                                                           cl_cmb_cov)
+                    kwargs = {
+                        "r_best": best_fit[0],
+                        "AL_best": best_fit[1],
+                        "sigma_r": np.sqrt(cov[0, 0]),
+                        "sigma_AL": np.sqrt(cov[1, 1]),
+                        "covar_r_AL": cov
+                    }
+                    np.savez(self.output_dir+'/fisher_per_bandpower.npz',
+                             **kwargs)
+                    with open(self.output_dir+'/fisher_per_bandpower.txt', 'w') as f:  # noqa: E501
+                        for key, value in kwargs.items():
+                            f.write('%s: %s\n' % (key, value))
+                    print(self.output_dir+'/fisher_per_bandpower.txt')
             else:
                 sampler, timing = self.emcee_sampler()
                 np.savez(self.output_dir+'/emcee.npz',
@@ -1114,8 +1212,13 @@ def main(args):
         sim_ids = local_mpi_list = [None]
     if len(sim_ids) > 1:
         # MPI related initialization
-        # NOTE: The parallelization is not well defined if both `sim_ids`
-        # and `per_bandpower_model` are not None in the yaml file.
+        if "per_bandpower_model" in config:
+            if config["per_bandpower_model"]:
+                raise NotImplementedError(
+                    "The parallelization is not well defined if both "
+                    "`sim_ids > 1` and `per_bandpower_model = True` "
+                    "in the yaml file. Please change.")
+
         rank, size, comm = mpi.init(True)
 
         # Initialize tasks for MPI sharing
