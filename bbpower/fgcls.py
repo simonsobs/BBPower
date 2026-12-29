@@ -38,7 +38,10 @@ class ClGeneral(object):
 class ClAnalytic(ClGeneral):
     def __init__(self, expression, **fixed_params):
         self._fixed_params = fixed_params
-        self._expr = parse_expr(expression).subs(fixed_params)
+        # Free parameters are None, which sympy >= 1.12 does not accept
+        self._expr = parse_expr(expression).subs(
+            {k: v for k, v in fixed_params.items() if v is not None}
+        )
         self._params = sorted([str(s) for s in self._expr.free_symbols])
         self._defaults = []
 
