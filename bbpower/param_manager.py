@@ -84,9 +84,30 @@ class ParameterManager(object):
 
         self.p0 = np.array(self.p0)
 
-    def build_params(self, par):
+    def build_params(self, par, component="all"):
         params = dict(self.p_fixed)
         params.update(dict(zip(self.p_free_names, par)))
+        comp_params = {
+            "dust": ["amp_d_ee", "amp_d_bb", "amp_d_beta"],
+            "synch": ["amp_s_ee", "amp_s_bb", "amp_s_beta"],
+            "cmb": ["A_lens", "r_tensor"],
+            "cmb_tens": ["r_tensor"],
+            "cmb_lens": ["A_lens"],
+        }
+
+        if component != "all":
+            comps = ["dust", "synch", "cmb", "cmb_lens", "cmb_tens"]
+            if component not in comps:
+                raise ValueError(
+                    "Only 'dust', 'synch', 'cmb', 'cmb_lens' and 'cmb_tens' "
+                    "are valid components.")
+            comps.remove(component)
+            for comp in comps:
+                for p in comp_params[comp]:
+                    if p in params:
+                        params[p] = 0.
+            if component in ["cmb_lens", "cmb_tens"]:
+                params[comp_params[component][0]] = 1.
         return params
 
     def lnprior(self, par):
